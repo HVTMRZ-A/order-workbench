@@ -61,7 +61,11 @@ function pasteBatchCodeDocument(e){
  try{
   const {text,format}=CodeClipboard.read(e.clipboardData);if(!text.trim())return;
   if(area){e.preventDefault();const field=$('#batch-code-text'),next=field.value.slice(0,field.selectionStart)+text+field.value.slice(field.selectionEnd);if(next.length>100000)throw Error('识别区最多100000个字符，请分批粘贴。');field.setRangeText(text,field.selectionStart,field.selectionEnd,'end');batchCodeApplied='';analyzeBatchCodes();batchCodeDocumentInfo('已粘贴'+format+'，请核对识别结果后填入；尚未保存订单。');return;}
-  const rows=CodeMatch.parse(text),current=activeOrders().find(o=>o.id===input.dataset.batchCodeId),wrongType=rows.length===1&&!!CodeMatch.inferType(rows[0])&&CodeMatch.inferType(rows[0])!==input.dataset.batchCodeType,wrongModel=rows.length===1&&CodeMatch.identifiers(rows[0].description).length&&!CodeMatch.modelMatches(rows[0],current);
+  const rows=CodeMatch.parse(text),current=activeOrders().find(o=>o.id===input.dataset.batchCodeId);
+  const row=rows.length===1?rows[0]:null,type=row&&CodeMatch.inferType(row);
+  const wrongType=type&&type!==input.dataset.batchCodeType;
+  const wrongModel=row&&CodeMatch.identifiers(CodeMatch.norm(row.raw).replace(row.code,'')).length&&
+   (!current||!CodeMatch.modelMatches(row,current)||batchCodeScopeOrders().some(o=>o.id!==current.id&&CodeMatch.modelMatches(row,o)));
   if(rows.length===1&&rows[0].code&&!rows[0].error&&!wrongModel&&!wrongType){e.preventDefault();input.value=rows[0].code;batchCodeChange(input);toast('已从粘贴内容提取料号');}
   else if(rows.length>1||wrongModel||wrongType){e.preventDefault();$('#batch-code-text').value=text;$('#batch-code-target').value='auto';batchCodeApplied='';analyzeBatchCodes();batchCodeDocumentInfo('已粘贴'+format+'到识别区，请核对后填入。');$('#batch-code-results').scrollIntoView({block:'nearest'});}
   else if(/[\t\r\n]/.test(text)){e.preventDefault();batchMessage('未识别到单个料号，请粘贴到文档内容识别区核对。');}

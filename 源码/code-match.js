@@ -3,7 +3,14 @@
 const TYPES={machine:'机器',silk:'丝印',nameplate:'铭牌',manual:'说明书',carton:'纸箱'};
 const norm=value=>String(value??'').normalize('NFKC').toUpperCase().replace(/[‐‑‒–—−]/g,'-').replace(/\s*-\s*/g,'-');
 const key=value=>norm(value).trim();
-function identifiers(value){const all=norm(value).match(/[A-Z][A-Z0-9]*(?:[-/][A-Z0-9]+)*/g)||[];return [...new Set(all.filter(x=>/\d/.test(x)&&x.length>=3))].sort((a,b)=>b.length-a.length).slice(0,1);}
+const specification=/^(?:\d+(?:V|A|AH|WH|W|KW|KVA|HZ|MM|CM|KG|PCS|MAH)|(?:AC|DC)\d+(?:V|A|HZ)*|(?:AC|DC)?\d+V(?:\d+(?:AH|HZ)|AC|DC)|IP\d{2}|V\d+(?:\.\d+)*)$/;
+function identifiers(value,allowSpecs=true){
+ const tokens=norm(value).match(/[A-Z0-9]+(?:[-/][A-Z0-9]+)*(?:\.\d+)*/g)||[];
+ const all=[...new Set(tokens.filter(x=>x.length>=3&&/\d/.test(x)&&!/^\d+(?:\.\d+)+$/.test(x)))].sort((a,b)=>b.length-a.length);
+ const models=all.filter(x=>!specification.test(x));
+ return models.length||!allowSpecs?models:all;
+}
+const hasModel=text=>identifiers(text,false).length>0;
 const findCodes=text=>norm(text).match(/(?<![A-Z0-9.])\d+(?:\.\d+){3,}(?![A-Z0-9.])/g)||[];
 function documentRows(text){
  const separator=text.includes('\t')?'\t':text.includes(',')?',':null,rows=[];let cells=[],cell='',quoted=false,line=1,start=1;
@@ -16,8 +23,8 @@ function parse(text){
  const rows=documentRows(text.replace(/\r\n?|[\u000b\u2028\u2029]/g,'\n')),lines=[];
  for(let i=0;i<rows.length;i++){
   let row={...rows[i]},codes=findCodes(row.raw);
-  if(codes.length===1&&!identifiers(row.raw.replace(codes[0],'')).length){
-   for(let n=0;n<12&&i+1<rows.length&&!findCodes(rows[i+1].raw).length;n++){const next=rows[++i];row.raw+='\t'+next.raw;row.columns=[...(row.columns||[]),...(next.columns||[])];if(identifiers(next.raw).length)break;}
+  if(codes.length===1&&!hasModel(norm(row.raw).replace(codes[0],''))){
+   for(let n=0;n<12&&i+1<rows.length&&!findCodes(rows[i+1].raw).length;n++){const next=rows[++i];row.raw+='\t'+next.raw;row.columns=[...(row.columns||[]),...(next.columns||[])];if(hasModel(next.raw))break;}
   }
   lines.push(row);
  }
@@ -26,7 +33,10 @@ function parse(text){
 }
 function inferType(row){const classify=text=>{const matches=[['silk',/丝印/],['nameplate',/铭牌|标牌/],['manual',/说明书|用户手册|使用手册/],['carton',/纸箱|外箱|彩箱/]].filter(([,r])=>r.test(text));if(matches.length===1)return matches[0][0];if(matches.length>1)return '';return /逆变器|空壳机|机壳|整机|电池包|储能电池|充电器|控制器/.test(text)?'machine':'';};return classify(row.category||'')||classify(row.raw);}
 function codeOf(o,type){return type==='machine'?o.machineCode:o.materials[type].code;}
-function modelMatches(row,o){const tokens=new Set(norm(row.raw.replace(row.code,'')).match(/[A-Z][A-Z0-9]*(?:[-/][A-Z0-9]+)*/g)||[]);return [...identifiers(o.model),...identifiers(o.customerModel)].some(x=>tokens.has(x));}
+function modelMatches(row,o){
+ const tokens=new Set(identifiers(norm(row.raw).replace(row.code,'')));
+ return identifiers([o.model,o.customerModel].join(' ')).some(x=>tokens.has(x));
+}
 function evaluate(row,orders,current={}){
  const o=orders.find(x=>x.id===row.orderId);row.current='';row.conflict=false;row.same=false;row.blocked=!!row.error;row.reason=row.error||'';
  if(!row.type||!TYPES[row.type]){row.blocked=true;row.reason=row.reason||'无法判断料号项目，请手动选择';}

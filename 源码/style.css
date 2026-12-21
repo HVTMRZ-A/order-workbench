@@ -37,3 +37,12 @@
 @media(max-width:800px){.tracking-item{padding:20px 16px;gap:10px}.tracking-item-actions{flex-direction:column;gap:10px}.tracking-panel .panel-heading{align-items:flex-start}.tracking-panel .panel-heading h2 span{display:block;margin:6px 0}.tracking-panel .toolbar{flex-wrap:wrap}}
 
 .priority-table td{padding:20px 24px}.priority-panel h2 span{font-size:12px;font-weight:400;color:var(--muted);margin-left:12px}.priority-panel{overflow-x:auto}.priority-table{min-width:650px}
+
+#account-edit{width:min(500px,94vw)}
+#account-edit .field[hidden]{display:none}
+#account-list{margin-top:14px;font-size:13px}
+#account-list summary{cursor:pointer;color:var(--teal);padding:6px 0}
+#account-list-items{max-height:min(240px,32vh);overflow:auto;color:var(--muted)}
+#account-list-items>div{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+#account-list-items button{flex-shrink:0}
+#account-list-items span,.account-menu-info,#account-edit-user{overflow-wrap:anywhere}

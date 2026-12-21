@@ -15,7 +15,7 @@ using System.Reflection;
 internal static class Program {
     static string dir, file, token, url; static int port; static TcpListener listener; static FileStream dataLock;
     static WorkbenchWindow mainWindow; static NotifyIcon tray; static readonly object gate = new object(); static bool stopping;
-    static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength=16*1024*1024, RecursionLimit=100 }; }
+    static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength=32*1024*1024, RecursionLimit=100 }; }
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false,true);
     [STAThread] static void Main(string[] args) {
         Application.EnableVisualStyles();
@@ -57,15 +57,21 @@ internal static class Program {
         if(!headers.ContainsKey("Host")||headers["Host"]!="127.0.0.1:"+port||!path.StartsWith("/"+token+"/",StringComparison.Ordinal)){Reply(stream,404,"text/plain","未找到");return;}
         if(headers.ContainsKey("Origin")&&headers["Origin"]!="http://127.0.0.1:"+port){Reply(stream,403,"text/plain","仅允许本机工作台请求");return;}
         string route=path.Substring(token.Length+2);long length=0;if(headers.ContainsKey("Content-Length")&&!Int64.TryParse(headers["Content-Length"],out length)){Reply(stream,400,"text/plain","无效长度");return;}
-        if(length<0||length>12*1024*1024||headers.ContainsKey("Transfer-Encoding")){Reply(stream,413,"text/plain","数据过大，最多支持 12 MB");return;}
+        if(length<0||length>24*1024*1024||headers.ContainsKey("Transfer-Encoding")){Reply(stream,413,"text/plain","数据过大，最多支持 24 MB");return;}
         byte[] body=new byte[(int)length];int offset=0;while(offset<body.Length){int read=stream.Read(body,offset,body.Length-offset);if(read<=0)throw new IOException("请求不完整");offset+=read;}
         if(method=="POST"&&route=="api/show"&&headers.ContainsKey("X-Workbench-Token")&&headers["X-Workbench-Token"]==token){if(mainWindow!=null)mainWindow.BeginInvoke(new Action(mainWindow.Reveal));else Open(url);ReplyJson(stream,200,new{ok=true});return;}
         string cookie=headers.ContainsKey("Cookie")?headers["Cookie"]:"";var account=Accounts.Current(cookie);
         if(route.StartsWith("api/auth/",StringComparison.Ordinal)){
             try{
+                if(In(route,"api/auth/list","api/auth/profile","api/auth/password")&&account==null){
+                    ReplyJson(stream,401,new{error="请先登录账户。",code="AUTH_REQUIRED"});return;
+                }
+                if(method=="GET"&&route=="api/auth/list"){ReplyJson(stream,200,new{users=Accounts.List(dir)});return;}
                 if(method=="GET"&&route=="api/auth/me"){ReplyJson(stream,200,new{user=account,hasUsers=Accounts.HasUsers(dir)});return;}
                 if(method!="POST"||!headers.ContainsKey("X-Workbench-Token")||headers["X-Workbench-Token"]!=token){ReplyJson(stream,403,new{error="无效会话，请重新打开工作台"});return;}
                 if(body.Length>16384){ReplyJson(stream,400,new{error="账户信息过长"});return;}var input=Dict(Json().DeserializeObject(Utf8.GetString(body)));
+                if(route=="api/auth/profile"){ReplyJson(stream,200,new{user=Accounts.UpdateProfile(dir,input,account)});return;}
+                if(route=="api/auth/password"){ReplyJson(stream,200,new{user=Accounts.ChangePassword(dir,input,account,cookie)});return;}
                 if(route=="api/auth/create"){ReplyJson(stream,200,new{user=Accounts.Create(dir,input,account)});return;}
                 if(route=="api/auth/login"){string session;var user=Accounts.Login(dir,input,out session);Accounts.Logout(cookie);ReplyAuth(stream,new{user=user},"ow_session="+session+"; HttpOnly; SameSite=Strict; Path=/"+token+"/");return;}
                 if(route=="api/auth/logout"){Accounts.Logout(cookie);ReplyAuth(stream,new{ok=true},"ow_session=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/"+token+"/");return;}
@@ -94,10 +100,37 @@ internal static class Program {
             try{lock(SettingsStore.Gate){if(method=="GET")ReplyJson(stream,200,SettingsStore.Read(dir));else{var saved=SettingsStore.Save(dir,Dict(Json().DeserializeObject(Utf8.GetString(body))));ApplySavedIcon(saved);ReplyJson(stream,200,saved);}}}
             catch(SettingsConflictException ex){ReplyJson(stream,409,new{error=ex.Message});}catch(Exception ex){ReplyJson(stream,400,new{error="设置未保存："+ex.Message});}return;
         }
-        if(method=="POST"&&route=="api/data"){
+        if(method=="POST"&&In(route,"api/data","api/tracking","api/orders/patch")){
             if(!headers.ContainsKey("X-Workbench-Token")||headers["X-Workbench-Token"]!=token){ReplyJson(stream,403,new{error="无效会话，请重新打开工作台"});return;}
-            try{var incoming=Dict(Json().DeserializeObject(Utf8.GetString(body)));lock(gate){var current=ReadData();if(Convert.ToInt64(incoming["revision"])!=Convert.ToInt64(current["revision"])){ReplyJson(stream,409,new{error="另一个窗口已修改订单。当前编辑已保留，请导出草稿后重新载入。"});return;}ValidateDataShape(incoming);ValidateCartonHandoffs(current,incoming);AuditTrail.Prepare(current,incoming,account);TrackingItems.Prepare(current,incoming,account);ValidateData(incoming);incoming["revision"]=Convert.ToInt64(current["revision"])+1;incoming["savedAt"]=DateTime.UtcNow.ToString("o");AtomicSave(incoming);ReplyJson(stream,200,incoming);} }
-            catch(InvalidDataException ex){ReplyJson(stream,400,new{error=ex.Message});}catch(ArgumentException){ReplyJson(stream,400,new{error="数据格式不正确"});}return;
+            try{
+                var input=Dict(Json().DeserializeObject(Utf8.GetString(body)));
+                lock(gate){
+                    bool full=route=="api/data";
+                    var current=ReadData(full);
+                    long revision=Convert.ToInt64(current["revision"]);
+                    object requested;
+                    Require(input.TryGetValue("revision",out requested)&&requested!=null,"缺少有效版本号");
+                    if(!full)Require(requested is int||requested is long,"版本号应为整数");
+                    if(Convert.ToInt64(requested)!=revision){
+                        ReplyJson(stream,409,new{error="另一个窗口已修改订单。当前编辑已保留，请导出草稿后重新载入。"});return;
+                    }
+                    Dictionary<string,object> next;
+                    object[] updated=null;
+                    if(full){
+                        next=input;
+                        ValidateDataShape(next);ValidateCartonHandoffs(current,next);
+                        AuditTrail.Prepare(current,next,account);TrackingItems.Prepare(current,next,account);ValidateData(next);
+                    }else if(route=="api/tracking"){
+                        next=TrackingItems.PrepareUpdate(current,input,account);
+                    }else next=PatchOrders(current,input,account,out updated);
+                    string savedAt=DateTime.UtcNow.ToString("o");
+                    next["revision"]=++revision;next["savedAt"]=savedAt;
+                    AtomicSave(next);
+                    if(full)ReplyJson(stream,200,next);
+                    else if(updated!=null)ReplyJson(stream,200,new{schema=1,revision,savedAt,orders=updated});
+                    else ReplyJson(stream,200,new{schema=1,revision,savedAt,tracking=next["tracking"],trackingAudit=next["trackingAudit"]});
+                }
+            }catch(InvalidDataException ex){ReplyJson(stream,400,new{error=ex.Message});}catch(ArgumentException){ReplyJson(stream,400,new{error="数据格式不正确"});}return;
         }
         if(method=="POST"&&route=="api/quit"&&headers.ContainsKey("X-Workbench-Token")&&headers["X-Workbench-Token"]==token){ReplyJson(stream,200,new{ok=true});ThreadPool.QueueUserWorkItem(delegate{Thread.Sleep(400);RequestShutdown();});return;}
         if(method!="GET"){Reply(stream,405,"text/plain","请求方式不支持");return;}
@@ -111,17 +144,60 @@ internal static class Program {
     static void Require(bool ok,string message){if(!ok)throw new InvalidDataException(message);}
     static bool In(string value,params string[] values){return Array.IndexOf(values,value)>=0;}
     static string[] materials={"silk","nameplate","manual","carton"};
-    static Dictionary<string,object> ReadData(){var data=Dict(Json().DeserializeObject(File.ReadAllText(file,Utf8)));ValidateData(data);return data;}
+    static Dictionary<string,object> ReadData(bool full=true){
+        var data=Dict(Json().DeserializeObject(File.ReadAllText(file,Utf8)));
+        if(full)ValidateData(data);else ValidateHeader(data);
+        return data;
+    }
+    static Dictionary<string,object> PatchOrders(Dictionary<string,object> current,Dictionary<string,object> input,Dictionary<string,object> account,out object[] updated){
+        object raw;
+        Require(input.TryGetValue("upsert",out raw)&&raw is object[]&&((object[])raw).Length>0,"请提交非空的订单数组");
+        var changes=(object[])raw;
+        Require(changes.Length<=10000,"最多支持 10000 个订单");
+        var orders=new List<object>((object[])current["orders"]);
+        var positions=new Dictionary<string,int>();
+        for(int i=0;i<orders.Count;i++)positions.Add(S(Dict(orders[i]),"id"),i);
+        var targets=new HashSet<string>();
+        var previous=new Dictionary<string,Dictionary<string,object>>();
+        updated=new object[changes.Length];
+        for(int i=0;i<changes.Length;i++){
+            var change=Dict(changes[i]);string id=S(change,"id");
+            Require(!String.IsNullOrWhiteSpace(id)&&targets.Add(id),"订单标识缺失或重复");
+            int index;
+            var order=new Dictionary<string,object>();
+            if(positions.TryGetValue(id,out index)){
+                var before=Dict(orders[index]);
+                previous.Add(id,before);
+                order=new Dictionary<string,object>(before);
+                orders[index]=order;
+            }else orders.Add(order);
+            // 审计和风险确认由服务生成，不能用提交内容替换历史记录。
+            foreach(var pair in change)if(!In(pair.Key,"audit","legacyHistory","riskAcceptances"))order[pair.Key]=pair.Value;
+            updated[i]=order;
+        }
+        var batch=new Dictionary<string,object>{{"orders",updated}};
+        if(input.ContainsKey("riskAcknowledgements"))batch["riskAcknowledgements"]=input["riskAcknowledgements"];
+        ValidateDataShape(batch);
+        ValidateCartonHandoffs(previous,batch);
+        AuditTrail.Prepare(previous,batch,account);
+        var next=new Dictionary<string,object>(current);
+        next["orders"]=orders.ToArray();
+        ValidateData(next,targets);
+        return next;
+    }
     static void ValidateDataShape(Dictionary<string,object> data){object value;if(!data.TryGetValue("orders",out value)||!(value is object[])||((object[])value).Length>10000)throw new InvalidDataException("订单列表无效");foreach(object item in (object[])value){var o=Dict(item);if(S(o,"id")==""||!o.ContainsKey("materials")||!(o["materials"] is Dictionary<string,object>))throw new InvalidDataException("订单基本结构不完整");}}
-    // Old completed handoffs can retain unrecorded checkpoints. New handoffs must confirm both.
+    // 已完成的历史交接可保留未记录的检查项，新交接必须逐项确认。
     static void ValidateCartonHandoffs(Dictionary<string,object> current,Dictionary<string,object> incoming){
-        bool backupImport=B(incoming,"backupImport");
-        incoming.Remove("backupImport");
         var previous=new Dictionary<string,Dictionary<string,object>>();
         foreach(object item in (object[])current["orders"]){
             var order=Dict(item);
             previous.Add(S(order,"id"),order);
         }
+        ValidateCartonHandoffs(previous,incoming);
+    }
+    static void ValidateCartonHandoffs(Dictionary<string,Dictionary<string,object>> previous,Dictionary<string,object> incoming){
+        bool backupImport=B(incoming,"backupImport");
+        incoming.Remove("backupImport");
         foreach(object item in (object[])incoming["orders"]){
             var order=Dict(item);
             if(!B(order,"planSent"))continue;
@@ -139,11 +215,17 @@ internal static class Program {
             }
         }
     }
-    static void ValidateData(Dictionary<string,object> data){
-        TrackingItems.Validate(data);
+    static object[] ValidateHeader(Dictionary<string,object> data){
         Require(data.ContainsKey("schema")&&Convert.ToInt32(data["schema"])==1,"不支持此备份版本");Require(data.ContainsKey("revision")&&Convert.ToInt64(data["revision"])>=0,"缺少有效版本号");
-        object val;Require(data.TryGetValue("orders",out val)&&val is object[],"缺少订单列表");object[] orders=(object[])val;Require(orders.Length<=10000,"最多支持 10000 个订单");var ids=new HashSet<string>();var numbers=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach(object obj in orders){var o=Dict(obj);string id=S(o,"id"),num=S(o,"number").Trim();Require(id.Length>0&&ids.Add(id),"订单标识缺失或重复");Require(num.Length>0&&numbers.Add(num),"订单号缺失或重复："+num);Require(S(o,"customer").Trim().Length>0&&S(o,"model").Trim().Length>0,"客户和型号不能为空");double quantity=0;Require(o.ContainsKey("quantity")&&Double.TryParse(Convert.ToString(o["quantity"]),out quantity)&&quantity>0&&quantity<=100000000&&Math.Floor(quantity)==quantity,"数量必须是有效正整数");
+        object val;Require(data.TryGetValue("orders",out val)&&val is object[],"缺少订单列表");object[] orders=(object[])val;Require(orders.Length<=10000,"最多支持 10000 个订单");return orders;
+    }
+    static void ValidateData(Dictionary<string,object> data,HashSet<string> targets=null){
+        if(targets==null)TrackingItems.Validate(data);
+        var orders=ValidateHeader(data);
+        var ids=new HashSet<string>();var numbers=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(object obj in orders){var o=Dict(obj);string id=S(o,"id"),num=S(o,"number").Trim();Require(id.Length>0&&ids.Add(id),"订单标识缺失或重复");Require(num.Length>0&&numbers.Add(num),"订单号缺失或重复："+num);
+            if(targets!=null&&!targets.Contains(id))continue;
+            Require(S(o,"customer").Trim().Length>0&&S(o,"model").Trim().Length>0,"客户和型号不能为空");double quantity=0;Require(o.ContainsKey("quantity")&&Double.TryParse(Convert.ToString(o["quantity"]),out quantity)&&quantity>0&&quantity<=100000000&&Math.Floor(quantity)==quantity,"数量必须是有效正整数");
             Require(In(S(o,"priority"),"normal","urgent"),"无效优先级");string due=S(o,"due");DateTime dueDate;Require(due==""||DateTime.TryParseExact(due,"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out dueDate),"日期格式无效");
             Require(!B(o,"machineConfirmed")||B(o,"appearance"),"确认机器前需完成外形确认");Require(!B(o,"procurementSent")||(B(o,"appearance")&&B(o,"machineConfirmed")&&(S(o,"machineCode").Trim().Length>0||AuditTrail.Accepted(o,"purchase"))),"采购交接缺少机器确认或机器料号");
             Require(o.ContainsKey("materials"),"缺少包材信息");var mats=Dict(o["materials"]);bool all=true;foreach(string key in materials){Require(mats.ContainsKey(key),"缺少包材项目："+key);var m=Dict(mats[key]);string status=S(m,"status");Require(In(status,"pending","requested","received","confirmed","na"),"无效包材状态");Require(In(S(m,"source"),"existing","new"),"无效料号来源");if(status!="na"&&(status!="confirmed"||(S(m,"code").Trim().Length==0&&!AuditTrail.Accepted(o,"plan"))))all=false;}

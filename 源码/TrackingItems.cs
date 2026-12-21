@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Linq;
-using System.Web.Script.Serialization;
 
 // 独立事项与订单使用同一次原子保存；操作账户和时间仅由本地服务生成。
 internal static class TrackingItems {
@@ -21,6 +20,13 @@ internal static class TrackingItems {
     static object Change(string field,string label,object before,object after){return new Dictionary<string,object>{{"field",field},{"label",label},{"before",before},{"after",after}};}
     static Dictionary<string,object> Event(Dictionary<string,object> user,string at,string kind,Dictionary<string,object> before,Dictionary<string,object> after,object[] changes){
         return new Dictionary<string,object>{{"id",Guid.NewGuid().ToString("N")},{"at",at},{"accountId",user["id"]},{"username",user["username"]},{"name",user["name"]},{"kind",kind},{"itemId",S(after,"id")==""?S(before,"id"):S(after,"id")},{"text",S(after,"text")==""?S(before,"text"):S(after,"text")},{"contract",S(after,"contract")},{"oldContract",S(before,"contract")},{"changes",changes}};
+    }
+    internal static Dictionary<string,object> PrepareUpdate(Dictionary<string,object> current,Dictionary<string,object> input,Dictionary<string,object> user){
+        var next=new Dictionary<string,object>(current);
+        next["tracking"]=V(input,"tracking");
+        if(input.ContainsKey("trackingImportedAudit"))next["trackingImportedAudit"]=input["trackingImportedAudit"];
+        Prepare(current,next,user);
+        return next;
     }
     internal static void Prepare(Dictionary<string,object> current,Dictionary<string,object> incoming,Dictionary<string,object> user){
         if(!incoming.ContainsKey("tracking")){

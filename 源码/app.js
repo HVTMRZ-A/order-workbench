@@ -13,7 +13,49 @@ const moneylessDate=d=>d?d.slice(5).replace('-',' / '):'未设交期';
 function toast(message,error=false){clearTimeout(toastTimer);$('#toast').textContent=message;$('#toast').classList.toggle('error',error);$('#toast').hidden=false;toastTimer=setTimeout(()=>$('#toast').hidden=true,error?7000:3300);}
 function errMsg(e){return e.message||String(e);}
 async function api(route,body){await ensureAccount();let r;try{r=await fetch('api/'+route,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Workbench-Token':token},body:body===undefined?undefined:JSON.stringify(body)});}catch{throw Error('无法连接本地程序。请重新双击工作台，当前编辑尚未保存。');}let payload;try{payload=await r.json();}catch{throw Error('本地程序返回异常，当前编辑尚未确认保存。');}if(r.status===401&&payload.code==='AUTH_REQUIRED'){accountSession=null;await ensureAccount();return api(route,body);}if(!r.ok)throw Error(payload.error||'保存失败');return payload;}
-async function persist(orders,tracking=null,trackingImportedAudit=[],backupImport=false){if(saving)throw Error('正在保存，请稍候');if(demo){demoOrders=JSON.parse(JSON.stringify(orders));if(tracking!==null)demoTracking=structuredClone(tracking);syncSaveStatus();return;}const riskAcknowledgements=await authorizeRisk(orders);saving=true;saveError=false;lastSaveProblem='';syncSaveStatus();try{const next=await api('data',{schema:1,revision:db.revision,orders,riskAcknowledgements,...(backupImport?{backupImport:true}:{}),...(tracking===null?{}:{tracking,trackingImportedAudit})});db=next;saveError=false;}catch(e){saveError=true;lastSaveProblem=errMsg(e);throw e;}finally{saving=false;syncSaveStatus();}}
+function writableOrder({audit,legacyHistory,...order}){return order;}
+function orderChanges(orders){
+ if(orders===db.orders)return {changed:[],deleted:false};
+ const remaining=new Map(db.orders.map(o=>[o.id,o])),changed=[];
+ for(const order of orders){
+  const before=remaining.get(order.id);
+  remaining.delete(order.id);
+  if(order!==before&&(!before||JSON.stringify(writableOrder(order))!==JSON.stringify(writableOrder(before))))changed.push(order);
+ }
+ return {changed,deleted:remaining.size>0};
+}
+async function persist(orders,tracking=null,trackingImportedAudit=[],backupImport=false){
+ if(saving)throw Error('正在保存，请稍候');
+ if(demo){
+  demoOrders=JSON.parse(JSON.stringify(orders));
+  if(tracking!==null)demoTracking=structuredClone(tracking);
+  syncSaveStatus();return;
+ }
+ const {changed,deleted}=orderChanges(orders);
+ const full=backupImport||deleted||(tracking!==null&&changed.length>0);
+ const riskAcknowledgements=changed.length?await authorizeRisk(changed):[];
+ saving=true;saveError=false;lastSaveProblem='';syncSaveStatus();
+ try{
+  const revision=db.revision;
+  if(full){
+   db=await api('data',{schema:1,revision,orders,riskAcknowledgements,...(backupImport?{backupImport:true}:{}),...(tracking===null?{}:{tracking,trackingImportedAudit})});
+  }else if(tracking!==null){
+   const next=await api('tracking',{revision,tracking,trackingImportedAudit});
+   Object.assign(db,{revision:next.revision,savedAt:next.savedAt,tracking:next.tracking,trackingAudit:next.trackingAudit});
+  }else if(changed.length){
+   const next=await api('orders/patch',{revision,upsert:changed.map(writableOrder),riskAcknowledgements});
+   const updates=new Map(next.orders.map(o=>[o.id,o]));
+   // 以服务端返回的审计、风险确认和时间戳为准，保留未改订单。
+   const merged=db.orders.map(o=>{
+    const updated=updates.get(o.id);updates.delete(o.id);
+    return updated||o;
+   });
+   Object.assign(db,{revision:next.revision,savedAt:next.savedAt,orders:merged.concat([...updates.values()])});
+  }
+  saveError=false;
+ }catch(e){saveError=true;lastSaveProblem=errMsg(e);throw e;}
+ finally{saving=false;syncSaveStatus();}
+}
 function newFormSnapshot(){return JSON.stringify([...new FormData($('#new-form'))]);}
 function pendingNewOrder(){return $('#new-dialog').open&&newFormSnapshot()!==newFormBaseline;}
 function pendingBatch(){if(!$('#batch-dialog')?.open)return false;const typed=!!$('#batch-evidence-path')?.value.trim();const requested=typed||batchCodesPendingText()||batchHasActions(batchRequest())||!!$('#batch-note').value.trim();if(!requested)return false;if(typed||batchCodesPendingText())return true;const result=batchPreview();return !!result&&(result.changedCount>0||result.issues.length>0);}
@@ -25,7 +67,7 @@ function pendingReason(){const reasons=[];if(pendingTracking())reasons.push('持
 function syncSaveStatus(){if($('#tracking-form'))$('#tracking-form').inert=saving;if($('#drawer'))$('#drawer').inert=saving;if($('#new-form'))$('#new-form').inert=saving;const changed=hasPendingChanges(),state=SaveState.describe({ready:dataReady,saving,error:saveError,changed,demo}),led=$('.save-led');$('#save-status').textContent=state.label;led.dataset.state=state.state;led.title=state.hint;$('#last-saved').textContent='最近保存：'+SaveState.timestamp(db.savedAt);$('#save-hint').textContent=changed?(pendingReason()||state.hint):state.hint;$('#save-now').disabled=!changed||saving||!dataReady;const label=$('.dirty-label');if(label)label.textContent=saving?'正在保存…':saveError?'保存未成功，编辑已保留':dirty()||pendingNote()?'● 有更改尚未保存':demo?'示例订单，不写入正式数据':'已保存到本地';if(nativeHost)window.chrome.webview.postMessage({type:'save-state',state:state.state,dirty:changed,saving,reason:pendingReason(),savedAt:db.savedAt||'',lastSavedText:SaveState.timestamp(db.savedAt)});}
 function capturePendingNote(){const field=$('#history-note');if(draft&&field?.value.trim()){draft.history.push({at:new Date().toISOString(),text:'跟进：'+field.value.trim()});field.value='';}}
 async function savePendingWork(){if(evidenceBusy){lastSaveProblem='正在取得文件路径，请稍后保存';evidenceNotice(lastSaveProblem);return false;}if(saving){lastSaveProblem='正在保存，请稍候再关闭';return false;}document.activeElement?.blur();if(typeof settingsIsBusy==='function'&&settingsIsBusy()){lastSaveProblem='正在处理图标，请稍后保存';return false;}if(typeof settingsPending==='function'&&settingsPending()&&!await saveSettings())return false;if(pendingTracking())return saveTracking();capturePendingNote();if(pendingEvidenceForm()&&!commitEvidenceForm())return false;if(pendingBatch())return saveBatch();if(pendingProduction()){if(!$('#production-ack')?.checked){lastSaveProblem='请先核对生产单，并勾选导入确认。';toast(lastSaveProblem,true);return false;}await confirmProduction({preventDefault(){}});return !pendingProduction()&&!saveError;}if(pendingNewOrder())return saveNewOrder(false);if(draft&&dirty())return saveOrder();syncSaveStatus();return !saveError;}
-window.workbench={getCloseState(){document.activeElement?.blur();return {ready:dataReady,dirty:hasPendingChanges(),saving,busy:evidenceBusy||(dataReady&&accountFormBusy)||(typeof auditPromptResolve!=='undefined'&&!!auditPromptResolve)||(typeof settingsIsBusy==='function'&&settingsIsBusy()),reason:pendingReason(),lastSavedText:SaveState.timestamp(db.savedAt)};},async saveForClose(requestId){let ok=false;try{ok=await savePendingWork();}catch(e){lastSaveProblem=errMsg(e);}syncSaveStatus();if(nativeHost)window.chrome.webview.postMessage({type:'close-save-result',requestId,ok:!!ok&&!hasPendingChanges()&&!saving,error:lastSaveProblem||'请检查必填信息，保存成功后再退出。'});},allowClose(){nativeClosingAllowed=true;}};
+window.workbench={getCloseState(){document.activeElement?.blur();return {ready:dataReady,dirty:hasPendingChanges(),saving,busy:evidenceBusy||accountFormBusy||(typeof auditPromptResolve!=='undefined'&&!!auditPromptResolve)||(typeof settingsIsBusy==='function'&&settingsIsBusy()),reason:pendingReason(),lastSavedText:SaveState.timestamp(db.savedAt)};},async saveForClose(requestId){let ok=false;try{ok=await savePendingWork();}catch(e){lastSaveProblem=errMsg(e);}syncSaveStatus();if(nativeHost)window.chrome.webview.postMessage({type:'close-save-result',requestId,ok:!!ok&&!hasPendingChanges()&&!saving,error:lastSaveProblem||'请检查必填信息，保存成功后再退出。'});},allowClose(){nativeClosingAllowed=true;}};
 
 function dueSub(o){if(W.complete(o))return '流程已结束';if(!o.due)return '可在详情中设置';if(W.overdue(o))return '已超过目标交期';if(o.due===W.today())return '今天到期';const days=Math.round((new Date(o.due+'T12:00:00')-new Date(W.today()+'T12:00:00'))/86400000);return days+' 天后到期';}
 function stageTag(o){const s=W.stage(o);return `<span class="tag ${s.tone}">${esc(s.label)}</span>`;}
@@ -145,7 +187,7 @@ async function saveNewOrder(openDetails=true){if(saving)return false;if(!$('#new
 $('#new-form').addEventListener('submit',async e=>{e.preventDefault();await saveNewOrder();});
 $('#new-order').onclick=openNew;$('#backup-open').onclick=backupDialog;$('#guide-open').onclick=guide;$('#drawer-overlay').onclick=()=>closeDrawer();$('#search').addEventListener('input',renderList);$('#stage-filter').onchange=renderList;$('#sort').onchange=renderList;$('#expand-all').onclick=()=>setVisibleGroups(true);$('#collapse-all').onclick=()=>setVisibleGroups(false);$('#table-view').onclick=()=>{mode='table';renderList();};$('#board-view').onclick=()=>{mode='board';renderList();};$('#csv-export').onclick=csvExport;$('#import-file').onchange=e=>importFile(e.target.files[0]);$('#demo-exit').onclick=()=>{if(draft&&!closeDrawer())return;demo=false;view='overview';$('#search').value='';$('#stage-filter').value='';render();};$('#quit').onclick=async()=>{if(nativeHost){window.chrome.webview.postMessage({type:'request-close'});return;}if(hasPendingChanges()){if(!confirm('有未保存更改。确定先保存并退出吗？取消可继续编辑。'))return;if(!await savePendingWork())return;}if(!confirm('退出工作台程序？已保存订单会保留。'))return;try{nativeClosingAllowed=true;await api('quit',{});document.body.innerHTML='<div class="error-screen"><h1>工作台已退出</h1><p>数据已保留，可关闭此窗口。</p></div>';}catch(e){nativeClosingAllowed=false;toast(errMsg(e),true);}};
 
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('dialog[open]')&&draft){e.preventDefault();closeDrawer();}if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();savePendingWork();}});window.addEventListener('beforeunload',e=>{if(!nativeClosingAllowed&&(hasPendingChanges()||saving||evidenceBusy||(typeof settingsIsBusy==='function'&&settingsIsBusy()))){e.preventDefault();e.returnValue='';}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('dialog[open]')&&draft){e.preventDefault();closeDrawer();}if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();savePendingWork();}});window.addEventListener('beforeunload',e=>{if(!nativeClosingAllowed&&(hasPendingChanges()||saving||evidenceBusy||accountFormBusy||(typeof settingsIsBusy==='function'&&settingsIsBusy()))){e.preventDefault();e.returnValue='';}});
 document.addEventListener('input',syncSaveStatus);document.addEventListener('change',syncSaveStatus);document.addEventListener('close',syncSaveStatus,true);document.addEventListener('cancel',()=>queueMicrotask(syncSaveStatus),true);$('#save-now').onclick=()=>savePendingWork();
 
 $('#date-label').textContent=new Date().toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric',weekday:'long'});

@@ -10,7 +10,79 @@ using System.Collections.Generic;
 
 internal static class MaterialDocument {
     static string A(XElement e,string name){return (string)e.Attribute(name)??"";}
-    static bool HasCode(string text){return Regex.IsMatch((text??"").Normalize(NormalizationForm.FormKC),@"(?<![A-Za-z0-9.])\d+(?:\.\d+){3,}(?![A-Za-z0-9.])");}
+    static readonly Regex Code=new Regex(@"(?<![A-Za-z0-9.])\d+(?:\.\d+){3,}(?![A-Za-z0-9.])");
+    static bool HasCode(string text){return Code.IsMatch((text??"").Normalize(NormalizationForm.FormKC));}
+    // 与前端分段规则一致，电气规格本身不结束型号查找。
+    static readonly Regex Spec=new Regex(@"^(?:\d+(?:V|A|AH|WH|W|KW|KVA|HZ|MM|CM|KG|PCS|MAH)|(?:AC|DC)\d+(?:V|A|HZ)*|(?:AC|DC)?\d+V(?:\d+(?:AH|HZ)|AC|DC)|IP\d{2}|V\d+(?:\.\d+)*|\d+(?:\.\d+)+)$");
+    static bool HasModel(string line){
+        string text=Code.Replace(line.Normalize(NormalizationForm.FormKC).ToUpperInvariant()," ");
+        foreach(Match token in Regex.Matches(text,@"[A-Z0-9]+(?:[-/][A-Z0-9]+)*(?:\.\d+)*"))
+            if(token.Length>=3&&Regex.IsMatch(token.Value,@"\d")&&!Spec.IsMatch(token.Value))return true;
+        return false;
+    }
+    static string Field(string value){
+        string text=OneLine(value);
+        return text.Contains("\"")||text.Contains(",")?"\""+text.Replace("\"","\"\"")+"\"":text;
+    }
+    sealed class Records {
+        readonly List<string> lines=new List<string>(),sources=new List<string>();
+        int remaining;
+        internal void Add(string line,string source){
+            if(String.IsNullOrWhiteSpace(line))return;
+            if(HasCode(line)){
+                if(lines.Count>=200)throw new InvalidDataException("超过200条料号，请筛选或拆分后读取");
+                lines.Add(line);sources.Add(source);
+                remaining=HasModel(line)?0:12;
+            }else if(remaining>0){
+                // 合并为一条预览记录，来源仍指向料号所在的原始行或段落。
+                lines[lines.Count-1]+="\t"+line;
+                remaining=HasModel(line)?0:remaining-1;
+            }
+        }
+        internal List<object> Sections(string name){
+            var result=new List<object>();
+            if(lines.Count>0)result.Add(Section(name,lines,sources,new List<string>()));
+            return result;
+        }
+    }
+    static List<object> TextRecords(string text,string extension){
+        var records=new Records();
+        text=text.Replace("\r\n","\n").Replace('\r','\n');
+        if(extension==".txt"){
+            int number=0;
+            using(var reader=new StringReader(text)){
+                string row;
+                while((row=reader.ReadLine())!=null)records.Add(String.Join("\t",row.Split('\t').Select(Field)),"第"+(++number)+"行");
+            }
+        }else{
+            char separator=extension==".csv"?',':'\t';
+            int start=1,line=1;
+            bool quoted=false,atStart=true;
+            var cell=new StringBuilder();var fields=new List<string>();
+            for(int i=0;i<=text.Length;i++){
+                char ch=i==text.Length?'\n':text[i];
+                if(ch=='"'&&(quoted||atStart)){
+                    atStart=false;
+                    if(quoted&&i+1<text.Length&&text[i+1]=='"'){cell.Append('"');i++;}
+                    else quoted=!quoted;
+                    continue;
+                }
+                if(ch=='\n')line++;
+                if(!quoted&&(ch==separator||ch=='\n')){
+                    fields.Add(Field(cell.ToString()));cell.Clear();atStart=true;
+                    if(ch=='\n'){
+                        records.Add(String.Join("\t",fields),"第"+start+"行");
+                        fields.Clear();start=line;
+                    }
+                }else{
+                    cell.Append(ch);
+                    if(!Char.IsWhiteSpace(ch))atStart=false;
+                }
+            }
+            if(quoted)throw new InvalidDataException("第"+start+"行开始的记录引号未闭合，请检查文档。");
+        }
+        return records.Sections("文本文档");
+    }
     static string OneLine(string s){return Regex.Replace(s??"",@"\s+"," ").Trim();}
     static XDocument Xml(ZipArchive zip,string path){var entry=zip.GetEntry(path);if(entry==null)throw new InvalidDataException("文档缺少必要内容："+path);if(entry.Length>12*1024*1024)throw new InvalidDataException("文档文字内容过大，请拆分后读取");using(var stream=entry.Open())using(var reader=XmlReader.Create(stream,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=16*1024*1024}))return XDocument.Load(reader);}
     static object Section(string name,List<string> lines,List<string> sources,List<string> warnings){string text=String.Join("\n",lines);if(text.Length>100000)throw new InvalidDataException(name+" 的文字超过100000字，请拆分后读取");return new{name=name,text=text,sources=sources,warnings=warnings};}
@@ -44,13 +116,22 @@ internal static class MaterialDocument {
     }
     static string WordText(XElement element){string name=element.Name.LocalName;if(name=="del")return "";if(name=="t")return element.Value;if(name=="tab")return "\t";if(name=="br"||name=="cr")return "\n";string text=String.Concat(element.Elements().Select(WordText));return name=="p"?text+"\n":text;}
     static List<object> Word(ZipArchive zip,List<string> warnings){
-        var document=Xml(zip,"word/document.xml");var body=document.Descendants().FirstOrDefault(x=>x.Name.LocalName=="body");if(body==null)throw new InvalidDataException("未找到Word正文");var lines=new List<string>();var sources=new List<string>();int block=0;
+        var document=Xml(zip,"word/document.xml");var body=document.Descendants().FirstOrDefault(x=>x.Name.LocalName=="body");if(body==null)throw new InvalidDataException("未找到Word正文");var records=new Records();int table=0,paragraph=0;
         foreach(var element in body.Elements()){
-            block++;if(element.Name.LocalName=="tbl"){int row=0;foreach(var tr in element.Elements().Where(x=>x.Name.LocalName=="tr")){row++;string text=String.Join("\t",tr.Elements().Where(x=>x.Name.LocalName=="tc").Select(x=>OneLine(WordText(x))));if(text.Trim().Length>0){lines.Add(text);sources.Add("Word表格"+block+"第"+row+"行");}}}
-            else if(element.Name.LocalName=="p"){foreach(var line in WordText(element).Replace("\r","").Split('\n'))if(line.Trim().Length>0){lines.Add(line.Trim());sources.Add("Word段落"+block);}}
+            if(element.Name.LocalName=="tbl"){
+                table++;int row=0;
+                foreach(var tr in element.Elements().Where(x=>x.Name.LocalName=="tr")){
+                    string text=String.Join("\t",tr.Elements().Where(x=>x.Name.LocalName=="tc").Select(x=>Field(WordText(x))));
+                    records.Add(text,"Word表格"+table+"第"+(++row)+"行");
+                }
+            }else if(element.Name.LocalName=="p"){
+                paragraph++;
+                foreach(var line in WordText(element).Replace("\r","").Split('\n'))
+                    records.Add(String.Join("\t",line.Split('\t').Select(Field)),"Word段落"+paragraph);
+            }
         }
         if(document.Descendants().Any(x=>x.Name.LocalName=="drawing"||x.Name.LocalName=="pict"))warnings.Add("仅读取正文和表格文字；图片、扫描件不进行文字识别。");
-        return new List<object>{Section("Word正文与表格",lines,sources,new List<string>())};
+        return records.Sections("Word正文与表格");
     }
     static string Decode(byte[] bytes){if(bytes.Length>=2&&bytes[0]==255&&bytes[1]==254)return Encoding.Unicode.GetString(bytes,2,bytes.Length-2);if(bytes.Length>=2&&bytes[0]==254&&bytes[1]==255)return Encoding.BigEndianUnicode.GetString(bytes,2,bytes.Length-2);try{return new UTF8Encoding(false,true).GetString(bytes).TrimStart('\uFEFF');}catch(DecoderFallbackException){return Encoding.GetEncoding(936).GetString(bytes);}}
     internal static object Read(string base64,string filename){
@@ -59,7 +140,7 @@ internal static class MaterialDocument {
         if(!new[]{".xlsx",".xlsm",".docx",".csv",".tsv",".txt"}.Contains(extension))throw new InvalidDataException("请选择 .xlsx、.xlsm、.docx、.csv、.tsv 或 .txt 文档；PDF可复制文字后粘贴识别。");
         byte[] bytes;try{bytes=Convert.FromBase64String(base64);}catch{throw new InvalidDataException("文档文件读取失败");}if(bytes.Length==0||bytes.Length>8*1024*1024)throw new InvalidDataException("请选择1字节至8 MB的文档文件");
         var warnings=new List<string>();List<object> sections;
-        if(new[]{".txt",".csv",".tsv"}.Contains(extension)){string text=Decode(bytes).Replace("\r\n","\n").Replace('\r','\n');var lines=text.Split('\n').ToList();sections=new List<object>{Section("文本文档",lines,lines.Select((x,i)=>"第"+(i+1)+"行").ToList(),new List<string>())};}
+        if(new[]{".txt",".csv",".tsv"}.Contains(extension))sections=TextRecords(Decode(bytes),extension);
         else using(var stream=new MemoryStream(bytes))using(var zip=new ZipArchive(stream,ZipArchiveMode.Read)){
             if(zip.Entries.Count>2048||zip.Entries.Sum(x=>x.Length)>48*1024*1024)throw new InvalidDataException("文档解压后内容过大，请去掉无关图片或工作表后重试");
             sections=extension==".docx"?Word(zip,warnings):Excel(zip,warnings);

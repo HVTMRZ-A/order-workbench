@@ -5,14 +5,20 @@
 
  function pending(orders) {
   return P.groups(orders.filter(order => !order.archived)).flatMap(group => {
-   if (!group.some(order => !String(order.machineCode || '').trim())) return [];
+   const missing = group.filter(order => !String(order.machineCode || '').trim());
+   if (!missing.length) return [];
+   const riskAcceptedCount = missing.filter(order => ['machine','purchase','plan'].some(stage => {
+    const ack = order.riskAcceptances?.[stage];
+    return ack?.accountId && (ack.missing==null || (Array.isArray(ack.missing)&&ack.missing.includes('machine')));
+   })).length;
    const joinedTimes = group.map(order => {
     const created = Date.parse(order.createdAt);
     return Number.isFinite(created) ? created : Date.parse(order.productionSource?.importedAt);
    }).filter(Number.isFinite);
    if (!joinedTimes.length) return [];
    const joinedAt = Math.min(...joinedTimes);
-   return [{order: group[0], joinedAt, deadline: joinedAt + LIMIT_MS}];
+   return [{order: group[0], joinedAt, deadline: joinedAt + LIMIT_MS,
+    missingCount: missing.length, totalCount: group.length, riskAcceptedCount}];
   });
  }
 

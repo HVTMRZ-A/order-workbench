@@ -38,7 +38,7 @@ function isConfirmed(m){return ['confirmed','na'].includes(m.status);}
 function hasCode(m,o,key){return m.status==='na'||!!m.code.trim()||!!o&&(riskAccepted(o,key)||riskAccepted(o,'plan'));}
 function plateDone(o){return o.materials.silk.status==='na'||['existing','ready','na'].includes(o.plate);}
 function procurementReady(o){return procurementEligible(o)&&(!!o.machineCode.trim()||riskAccepted(o,'purchase'));}
-function planIssues(o){const a=[];if(!o.procurementSent)a.push('尚未将机器料号提供给采购');for(const [k,n] of MATERIALS){const m=o.materials[k];if(!isConfirmed(m))a.push(k==='carton'?'纸箱图案 / 版面尚未确认':n+'要求尚未确认');else if(!hasCode(m,o,k)&&!riskAccepted(o,'plan'))a.push(n+'尚未填写料号');}a.push(...cartonCheckIssues(o));if(!plateDone(o))a.push('丝印网版尚未就绪');return a;}
+function planIssues(o){const a=[];if(!o.machineCode.trim()&&!riskAccepted(o,'plan'))a.push('机器尚未填写料号');if(!o.procurementSent)a.push('尚未将机器料号提供给采购');for(const [k,n] of MATERIALS){const m=o.materials[k];if(!isConfirmed(m))a.push(k==='carton'?'纸箱图案 / 版面尚未确认':n+'要求尚未确认');else if(!hasCode(m,o,k)&&!riskAccepted(o,'plan'))a.push(n+'尚未填写料号');}a.push(...cartonCheckIssues(o));if(!plateDone(o))a.push('丝印网版尚未就绪');return a;}
 function checks(o){return [o.appearance&&o.machineConfirmed,machineCodeHandled(o),o.procurementSent,MATERIALS.every(([k])=>isConfirmed(o.materials[k]))&&!cartonCheckIssues(o).length,plateDone(o),MATERIALS.every(([k])=>isConfirmed(o.materials[k])&&hasCode(o.materials[k],o,k)),o.planSent];}
 function complete(o){return checks(o).every(Boolean);}
 function progress(o){return Math.round(checks(o).filter(Boolean).length/7*100);}

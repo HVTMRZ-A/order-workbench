@@ -27,7 +27,8 @@ function openTracking(id=''){
 }
 function closeTracking(){if(saving)return;if(pendingTracking()&&!confirm('事项尚未保存，放弃本次编辑吗？'))return;$('#tracking-dialog').close();trackingDraft=null;syncSaveStatus();}
 async function persistTracking(items,history=[]){
- const before=activeTracking();await persist(activeOrders(),items,history);
+ const before=demo?activeTracking():null;
+ await persist(activeOrders(),items,history);
  if(demo){const now=new Date().toISOString();for(const item of items){const old=before.find(x=>x.id===item.id);if(JSON.stringify(item)!==JSON.stringify(old))demoTrackingAudit.push({id:crypto.randomUUID(),at:now,name:accountSession?.name||'示例体验',username:accountSession?.username||'demo',kind:old?'tracking-edit':'tracking-create',itemId:item.id,text:item.text,contract:item.contract,oldContract:old?.contract||'',changes:[{field:'text',label:'追踪事项',before:old||null,after:item}]});}}
 }
 async function saveTracking(){

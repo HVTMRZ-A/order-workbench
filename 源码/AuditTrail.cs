@@ -7,7 +7,7 @@ using System.Web.Script.Serialization;
 internal static class AuditTrail {
     static readonly string[] Materials={"silk","nameplate","manual","carton"};
     static readonly string[] Stages={"machine","purchase","silk","nameplate","manual","carton","plan"};
-    static JavaScriptSerializer Json(){return new JavaScriptSerializer{MaxJsonLength=32*1024*1024,RecursionLimit=100};}
+    [ThreadStatic] static JavaScriptSerializer serializer;
     static Dictionary<string,object> D(object o){return o as Dictionary<string,object>??new Dictionary<string,object>();}
     static string S(Dictionary<string,object>d,string k){return Accounts.Text(d,k);}
     static object V(Dictionary<string,object>d,string k){object v;return d.TryGetValue(k,out v)?v:null;}
@@ -27,8 +27,19 @@ internal static class AuditTrail {
         var risks=Risks(o);List<string> missing;if(!risks.TryGetValue(stage,out missing))return false;
         var ack=D(V(D(V(o,"riskAcceptances")),stage));return S(ack,"accountId")!=""&&S(ack,"at")!=""&&SavedSignature(ack)==Signature(missing);
     }
-    static bool Equal(object a,object b){return Json().Serialize(a)==Json().Serialize(b);}
-    static Dictionary<string,object> Clone(Dictionary<string,object>d){return D(Json().DeserializeObject(Json().Serialize(d)));}
+    static bool Equal(object a,object b){
+        if(Object.ReferenceEquals(a,b))return true;
+        if(a==null||b==null)return false;
+        if(a is string||b is string||a is bool||b is bool)return a.Equals(b);
+        if(a is ValueType||b is ValueType){
+            if(a.GetType()==b.GetType())return a.Equals(b);
+            if(!(a is ValueType&&b is ValueType))return false;
+            if(a is double||b is double||a is float||b is float)return Convert.ToDouble(a)==Convert.ToDouble(b);
+            return Convert.ToDecimal(a)==Convert.ToDecimal(b);
+        }
+        if(serializer==null)serializer=new JavaScriptSerializer{MaxJsonLength=32*1024*1024,RecursionLimit=100};
+        return serializer.Serialize(a)==serializer.Serialize(b);
+    }
     static readonly Dictionary<string,string> Fields=new Dictionary<string,string>{
         {"number","明细记录号"},{"alias","订单简称"},{"contractNumber","完整合同编号"},{"customer","客户"},{"customerCode","客户编号"},{"model","公司型号"},{"customerModel","客户型号"},{"quantity","数量"},{"unit","单位"},{"sales","对接业务"},{"due","交期"},{"priority","优先级"},{"notes","订单备注"},
         {"appearance","机器外形"},{"machineConfirmed","机器状态"},{"machineReference","机器确认依据"},{"machineSource","机器料号来源"},{"machineCode","机器料号"},{"procurementSent","采购交接"},{"procurementDate","采购日期"},{"procurementNote","采购备注"},{"plate","丝印网版"},{"plateNote","网版说明"},{"cartonType","与业务确认纸箱箱型"},{"cartonSizeConfirmed","纸箱尺寸确认"},{"planSent","计划交接"},{"planDate","计划日期"},{"planNote","计划备注"},{"archived","归档状态"},
@@ -44,20 +55,28 @@ internal static class AuditTrail {
         return changes;
     }
     internal static void Prepare(Dictionary<string,object>current,Dictionary<string,object>incoming,Dictionary<string,object>user){
-        var oldOrders=(object[])current["orders"];var requests=V(incoming,"riskAcknowledgements") as object[]??new object[0];string at=DateTime.UtcNow.ToString("o"),transaction=Guid.NewGuid().ToString("N");
+        var previous=((object[])current["orders"]).Select(D).ToDictionary(o=>S(o,"id"));
+        Prepare(previous,incoming,user);
+    }
+    // 增量保存时，传入的订单列表只包含本次提交的副本。
+    internal static void Prepare(Dictionary<string,Dictionary<string,object>> previous,Dictionary<string,object>incoming,Dictionary<string,object>user){
+        var requests=(V(incoming,"riskAcknowledgements") as object[]??new object[0]).Select(D).ToLookup(x=>S(x,"orderId"));
+        string at=DateTime.UtcNow.ToString("o"),transaction=Guid.NewGuid().ToString("N");
         foreach(object raw in (object[])incoming["orders"]){
-            var o=D(raw);var before=D(oldOrders.FirstOrDefault(x=>S(D(x),"id")==S(o,"id")));var risks=Risks(o);var oldRisks=Risks(before);var acknowledgements=new Dictionary<string,object>();var accepted=new List<object>();
+            var o=D(raw);string id=S(o,"id");Dictionary<string,object> before;
+            if(!previous.TryGetValue(id,out before))before=new Dictionary<string,object>();
+            var risks=Risks(o);var oldRisks=Risks(before);var acknowledgements=new Dictionary<string,object>();var accepted=new List<object>();
             foreach(var risk in risks){var oldAck=D(V(D(V(before,"riskAcceptances")),risk.Key));List<string> oldMissing;
                 bool prior=oldAck.Count>0&&SavedSignature(oldAck)==Signature(risk.Value)&&S(oldAck,"accountId")!="";
                 bool changed=!oldRisks.TryGetValue(risk.Key,out oldMissing)||Signature(oldMissing)!=Signature(risk.Value);
                 if(prior){acknowledgements[risk.Key]=oldAck;continue;}
-                var approval=requests.Select(D).FirstOrDefault(x=>S(x,"orderId")==S(o,"id")&&S(x,"stage")==risk.Key&&SavedSignature(x)==Signature(risk.Value)&&B(x,"accepted")&&S(x,"accountId")==S(user,"id"));
+                var approval=requests[id].FirstOrDefault(x=>S(x,"stage")==risk.Key&&SavedSignature(x)==Signature(risk.Value)&&B(x,"accepted")&&S(x,"accountId")==S(user,"id"));
                 if(approval!=null){var entry=new Dictionary<string,object>{{"accountId",user["id"]},{"username",user["username"]},{"name",user["name"]},{"at",at},{"missing",risk.Value.ToArray()}};acknowledgements[risk.Key]=entry;accepted.Add(new Dictionary<string,object>{{"stage",risk.Key},{"missing",risk.Value.ToArray()},{"warning","料号缺失可能导致错料、错购或排产错误，需后续补齐并再次核对。"}});}
                 else if(changed)throw new InvalidDataException("缺少料号：请先阅读风险提醒并由当前登录账户明确确认后再保存。");
             }
             o["riskAcceptances"]=acknowledgements;
             var audit=before.Count>0?new List<object>(V(before,"audit") as object[]??new object[0]):new List<object>();
-            // Imported historical records remain labelled as imported; they never become current-account events.
+            // 导入的历史记录单独标注，不能记到当前操作人名下。
             if(before.Count==0&&V(o,"audit") is object[]){var old=(object[])o["audit"];if(old.Length>0)audit.Add(new Dictionary<string,object>{{"id",Guid.NewGuid().ToString("N")},{"at",at},{"accountId",user["id"]},{"username",user["username"]},{"name",user["name"]},{"kind","import-history"},{"changes",new object[]{Change("backup.audit","从备份带入历史记录",null,old.Length+"条（原始记录随备份保留）")}},{"importedAudit",old}});}
             var changes=Changes(before,o);if(!Equal(V(before,"riskAcceptances"),acknowledgements)&&acknowledgements.Count==0&&D(V(before,"riskAcceptances")).Count>0)changes.Add(Change("risk.cleared","原缺料号风险已解除或确认已撤销",V(before,"riskAcceptances"),null));
             if(changes.Count>0||accepted.Count>0){audit.Add(new Dictionary<string,object>{{"id",Guid.NewGuid().ToString("N")},{"transaction",transaction},{"at",at},{"accountId",user["id"]},{"username",user["username"]},{"name",user["name"]},{"kind",before.Count==0?"create":"edit"},{"changes",changes.ToArray()},{"risks",accepted.ToArray()}});o["updatedAt"]=at;}
