@@ -36,3 +36,66 @@ test('按最早超时排序，计算不会改写数据',()=>{
  assert.deepEqual(Priority.overdue(items,now).map(x=>x.order.number),['EARLIER','LATER']);
  assert.equal(JSON.stringify(items),before);
 });
+test('强制消除整单后移出待办并进入已消除列表，且保留原流程状态',()=>{
+ const at=new Date(now).toISOString();
+ const items=[
+  order('a',60,'',{contractNumber:'SO-1',alias:'1',history:[]}),
+  order('b',50,'M-B',{contractNumber:'SO-1',alias:'1',history:[]}),
+  order('c',55,'',{contractNumber:'SO-2',alias:'2',history:[]})
+ ];
+ const res=Priority.dismissGroup(items,'a',true,'  暂缓订单  ',at,'张三（zhangsan）');
+ assert.equal(res.changedCount,2);
+ assert.equal(res.total,2);
+ assert.deepEqual(Priority.overdue(res.orders,now).map(x=>x.order.id),['c']);
+ const dismissed=Priority.dismissed(res.orders);
+ assert.equal(dismissed.length,1);
+ assert.equal(dismissed[0].order.contractNumber,'SO-1');
+ assert.equal(dismissed[0].dismissNote,'暂缓订单');
+ assert.equal(dismissed[0].dismissedAt,at);
+ assert.equal(dismissed[0].dismissedBy,'张三（zhangsan）');
+ assert.equal(dismissed[0].missingCount,1);
+ assert.equal(dismissed[0].totalCount,2);
+ assert.equal(res.orders[0].machineCode,'');
+ assert.equal(res.orders[1].machineCode,'M-B');
+ assert.match(res.orders[0].history[0].text,/强制消除优先待办/);
+ assert.match(res.orders[0].history[0].text,/暂缓订单/);
+ // 重复相同原因无变化
+ const again=Priority.dismissGroup(res.orders,'a',true,'暂缓订单',at,'李四（lisi）');
+ assert.equal(again.changedCount,0);
+ assert.equal(again.orders[0],res.orders[0]);
+});
+test('整单永久忽略：后续新增缺料号机型或清空已有料号仍不进入优先待办',()=>{
+ const items=[order('a',60,'M-A',{contractNumber:'SO-1',alias:'1',history:[]})];
+ const res=Priority.dismissGroup(items,'a',true,'长期忽略',new Date(now).toISOString(),'张三（zhangsan）');
+ const mutated=[
+  {...res.orders[0],machineCode:''},
+  order('b',72,'',{contractNumber:'SO-1',alias:'1',history:[]})
+ ];
+ assert.equal(Priority.pending(mutated).length,0);
+ assert.equal(Priority.overdue(mutated,now).length,0);
+ assert.equal(Priority.dismissed(mutated).length,1);
+ assert.equal(Priority.dismissed(mutated)[0].missingCount,2);
+ assert.equal(Priority.dismissed(mutated)[0].totalCount,2);
+});
+test('补齐料号后在已消除列表显示已补齐，手动恢复后重新受监控',()=>{
+ const items=[order('a',60,'',{contractNumber:'SO-1',alias:'1',history:[]})];
+ const dismissedRes=Priority.dismissGroup(items,'a',true,'',new Date(now).toISOString(),'张三（zhangsan）');
+ const filled=[{...dismissedRes.orders[0],machineCode:'M-NEW'}];
+ assert.equal(Priority.dismissed(filled)[0].missingCount,0);
+ const restoredFilled=Priority.dismissGroup(filled,'a',false,'',new Date(now+1000).toISOString(),'张三（zhangsan）');
+ assert.equal(Priority.dismissed(restoredFilled.orders).length,0);
+ assert.equal(Priority.overdue(restoredFilled.orders,now+1000).length,0);
+ // 恢复后再清空料号，会重新进入优先待办
+ const cleared=[{...restoredFilled.orders[0],machineCode:''}];
+ assert.equal(Priority.overdue(cleared,now+1000).length,1);
+ // 重复恢复无变化
+ const restoredAgain=Priority.dismissGroup(restoredFilled.orders,'a',false);
+ assert.equal(restoredAgain.changedCount,0);
+});
+test('归档订单和超长原因拦截',()=>{
+ const archived=[order('arc',60,'',{contractNumber:'ARC',archived:true,history:[]})];
+ assert.throws(()=>Priority.dismissGroup(archived,'arc',true),/归档订单/);
+ const normal=[order('n1',60,'',{contractNumber:'SO-1',history:[]})];
+ assert.throws(()=>Priority.dismissGroup(normal,'n1',true,'a'.repeat(501)),/500/);
+ assert.throws(()=>Priority.dismissGroup(normal,'missing-id',true),/订单不存在/);
+});

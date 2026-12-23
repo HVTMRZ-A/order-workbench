@@ -43,12 +43,23 @@ internal static class AuditTrail {
     static readonly Dictionary<string,string> Fields=new Dictionary<string,string>{
         {"number","明细记录号"},{"alias","订单简称"},{"contractNumber","完整合同编号"},{"customer","客户"},{"customerCode","客户编号"},{"model","公司型号"},{"customerModel","客户型号"},{"quantity","数量"},{"unit","单位"},{"sales","对接业务"},{"due","交期"},{"priority","优先级"},{"notes","订单备注"},
         {"appearance","机器外形"},{"machineConfirmed","机器状态"},{"machineReference","机器确认依据"},{"machineSource","机器料号来源"},{"machineCode","机器料号"},{"procurementSent","采购交接"},{"procurementDate","采购日期"},{"procurementNote","采购备注"},{"plate","丝印网版"},{"plateNote","网版说明"},{"cartonType","与业务确认纸箱箱型"},{"cartonSizeConfirmed","纸箱尺寸确认"},{"planSent","计划交接"},{"planDate","计划日期"},{"planNote","计划备注"},{"archived","归档状态"},
-        {"productRequirements","产品要求"},{"packagingRequirements","包材要求"},{"category","产品大类"},{"sourceOperator","生产单经办人"},{"orderDate","下单日期"},{"orderProperty","订单属性"},{"transport","运输方式"}
+        {"productRequirements","产品要求"},{"packagingRequirements","包材要求"},{"category","产品大类"},{"sourceOperator","生产单经办人"},{"orderDate","下单日期"},{"orderProperty","订单属性"},{"transport","运输方式"},
+        {"priorityDismissed","优先待办强制消除"},{"priorityDismissNote","优先待办消除原因"}
     };
+    static string AccountDisplay(Dictionary<string,object> user){
+        string name=S(user,"name").Trim(),username=S(user,"username").Trim();
+        if(name=="")name=username;
+        return username==""?name:name+"（"+username+"）";
+    }
     static string Label(string key){return key=="machine"?"机器料号":key=="silk"?"丝印料号":key=="nameplate"?"铭牌料号":key=="manual"?"说明书料号":key=="carton"?"纸箱料号":key;}
     static object Change(string field,string label,object before,object after){return new Dictionary<string,object>{{"field",field},{"label",label},{"before",before},{"after",after}};}
     static List<object> Changes(Dictionary<string,object>before,Dictionary<string,object>after){
-        var changes=new List<object>();foreach(var f in Fields){object a=V(before,f.Key),b=V(after,f.Key);if(!Equal(a,b)&&!(before.Count==0&&(b==null||b is string&&(string)b==""||b is bool&&!(bool)b)))changes.Add(Change(f.Key,f.Value,a,b));}
+        var changes=new List<object>();foreach(var f in Fields){
+            object a=V(before,f.Key),b=V(after,f.Key);
+            if(f.Key=="priorityDismissed"){a=B(before,f.Key);b=B(after,f.Key);}
+            else if(f.Key=="priorityDismissNote"){a=S(before,f.Key);b=S(after,f.Key);}
+            if(!Equal(a,b)&&!(before.Count==0&&(b==null||b is string&&(string)b==""||b is bool&&!(bool)b)))changes.Add(Change(f.Key,f.Value,a,b));
+        }
         foreach(string key in Materials)foreach(string name in new[]{"status","code","source","reference","note"}){object a=V(M(before,key),name),b=V(M(after,key),name);if(!Equal(a,b)&&!(before.Count==0&&(b==null||b is string&&(string)b=="")))changes.Add(Change("materials."+key+"."+name,(key=="carton"&&name=="status"?"纸箱图案 / 版面":Label(key).Replace("料号",""))+new Dictionary<string,string>{{"status","确认状态"},{"code","料号"},{"source","料号来源"},{"reference","资料版本"},{"note","要求"}}[name],a,b));}
         if(!Equal(V(before,"evidence"),V(after,"evidence"))){var a=V(before,"evidence") as object[]??new object[0];var b=V(after,"evidence") as object[]??new object[0];foreach(var item in a){var d=D(item);if(!b.Any(x=>S(D(x),"id")==S(d,"id")))changes.Add(Change("evidence.remove","解除依据文件",d,null));}foreach(var item in b){var d=D(item);var old=a.FirstOrDefault(x=>S(D(x),"id")==S(d,"id"));if(!Equal(old,d))changes.Add(Change(old==null?"evidence.add":"evidence.edit",old==null?"新增依据文件":"修改依据文件",old,d));}}
         var history=V(after,"history") as object[]??new object[0];var oldHistory=V(before,"history") as object[]??new object[0];var notes=history.Select(D).Where(x=>S(x,"text").StartsWith("跟进：")&&!oldHistory.Any(y=>Equal(y,x))).Select(x=>S(x,"text")).ToArray();if(notes.Length>0)changes.Add(Change("followup","补充跟进记录",null,String.Join("；",notes)));
@@ -78,6 +89,34 @@ internal static class AuditTrail {
             var audit=before.Count>0?new List<object>(V(before,"audit") as object[]??new object[0]):new List<object>();
             // 导入的历史记录单独标注，不能记到当前操作人名下。
             if(before.Count==0&&V(o,"audit") is object[]){var old=(object[])o["audit"];if(old.Length>0)audit.Add(new Dictionary<string,object>{{"id",Guid.NewGuid().ToString("N")},{"at",at},{"accountId",user["id"]},{"username",user["username"]},{"name",user["name"]},{"kind","import-history"},{"changes",new object[]{Change("backup.audit","从备份带入历史记录",null,old.Length+"条（原始记录随备份保留）")}},{"importedAudit",old}});}
+            bool wasDismissed=B(before,"priorityDismissed");
+            bool nowDismissed=B(o,"priorityDismissed");
+            if(nowDismissed){
+                string note=S(o,"priorityDismissNote").Trim();
+                if(note.Length>500)throw new InvalidDataException("优先待办消除原因最多 500 字");
+                o["priorityDismissed"]=true;
+                o["priorityDismissNote"]=note;
+                if(before.Count==0){
+                    if(S(o,"priorityDismissedAt").Trim()=="")o["priorityDismissedAt"]=at;
+                    if(S(o,"priorityDismissedBy").Trim()=="")o["priorityDismissedBy"]=AccountDisplay(user);
+                }else if(wasDismissed){
+                    if(before.ContainsKey("priorityDismissedAt"))o["priorityDismissedAt"]=before["priorityDismissedAt"];else o["priorityDismissedAt"]="";
+                    if(before.ContainsKey("priorityDismissedBy"))o["priorityDismissedBy"]=before["priorityDismissedBy"];else o["priorityDismissedBy"]="";
+                }else{
+                    o["priorityDismissedAt"]=at;
+                    o["priorityDismissedBy"]=AccountDisplay(user);
+                }
+            }else if(wasDismissed){
+                o["priorityDismissed"]=false;
+                o["priorityDismissNote"]="";
+                o["priorityDismissedAt"]="";
+                o["priorityDismissedBy"]="";
+            }else{
+                foreach(string key in new[]{"priorityDismissed","priorityDismissNote","priorityDismissedAt","priorityDismissedBy"}){
+                    if(before.ContainsKey(key))o[key]=key=="priorityDismissed"?(object)false:"";
+                    else o.Remove(key);
+                }
+            }
             var changes=Changes(before,o);if(!Equal(V(before,"riskAcceptances"),acknowledgements)&&acknowledgements.Count==0&&D(V(before,"riskAcceptances")).Count>0)changes.Add(Change("risk.cleared","原缺料号风险已解除或确认已撤销",V(before,"riskAcceptances"),null));
             if(changes.Count>0||accepted.Count>0){audit.Add(new Dictionary<string,object>{{"id",Guid.NewGuid().ToString("N")},{"transaction",transaction},{"at",at},{"accountId",user["id"]},{"username",user["username"]},{"name",user["name"]},{"kind",before.Count==0?"create":"edit"},{"changes",changes.ToArray()},{"risks",accepted.ToArray()}});o["updatedAt"]=at;}
             o["audit"]=audit.ToArray();o["legacyHistory"]=V(before,"legacyHistory")??(before.Count>0?V(before,"history")??new object[0]:new object[0]);

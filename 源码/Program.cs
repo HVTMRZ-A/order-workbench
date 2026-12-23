@@ -172,7 +172,7 @@ internal static class Program {
                 orders[index]=order;
             }else orders.Add(order);
             // 审计和风险确认由服务生成，不能用提交内容替换历史记录。
-            foreach(var pair in change)if(!In(pair.Key,"audit","legacyHistory","riskAcceptances"))order[pair.Key]=pair.Value;
+            foreach(var pair in change)if(!In(pair.Key,"audit","legacyHistory","riskAcceptances","priorityDismissedAt","priorityDismissedBy"))order[pair.Key]=pair.Value;
             updated[i]=order;
         }
         var batch=new Dictionary<string,object>{{"orders",updated}};
@@ -244,6 +244,10 @@ internal static class Program {
             foreach(string key in new[]{"appearance","machineConfirmed","procurementSent","planSent","archived"})Require(o.ContainsKey(key)&&o[key] is bool,"订单状态格式错误："+key);
             foreach(string key in materials){var m=Dict(mats[key]);foreach(string f in new[]{"source","code","reference","note"})Require(m.ContainsKey(f)&&m[f] is string&&((string)m[f]).Length<=20000,"包材字段错误："+key+"."+f);}
             foreach(string key in new[]{"alias","contractNumber","customerModel","customerCode","sourceSerial","productRequirements","packagingRequirements","category","unit","sourceOperator","orderDate","orderProperty","transport"})if(o.ContainsKey(key))Require(o[key] is string,"生产单字段格式错误："+key);
+            if(o.ContainsKey("priorityDismissed"))Require(o["priorityDismissed"] is bool,"优先待办消除状态无效");
+            if(o.ContainsKey("priorityDismissNote"))Require(o["priorityDismissNote"] is string&&((string)o["priorityDismissNote"]).Length<=500,"优先待办消除原因最多 500 字");
+            if(o.ContainsKey("priorityDismissedAt"))Require(o["priorityDismissedAt"] is string&&((string)o["priorityDismissedAt"]).Length<=100,"优先待办消除时间格式错误");
+            if(o.ContainsKey("priorityDismissedBy"))Require(o["priorityDismissedBy"] is string&&((string)o["priorityDismissedBy"]).Length<=120,"优先待办消除操作人格式错误");
             if(o.ContainsKey("productionSource")&&o["productionSource"]!=null){var source=Dict(o["productionSource"]);Require(source.ContainsKey("warnings")&&source["warnings"] is object[],"生产单来源提示格式错误");foreach(object warning in (object[])source["warnings"])Require(warning is string,"生产单来源提示必须是文字");foreach(string key in new[]{"filename","sha256","sheet","headerQuantity"})Require(source.ContainsKey(key)&&source[key] is string,"生产单来源字段错误："+key);Require(source.ContainsKey("originalItem")&&source["originalItem"] is Dictionary<string,object>,"生产单原始行格式错误");}
             EvidenceFiles.ValidateLinks(o);
             Require(o.ContainsKey("history")&&o["history"] is object[],"订单记录格式错误");foreach(object item in (object[])o["history"]){var h=Dict(item);Require(h.ContainsKey("text")&&h["text"] is string&&h.ContainsKey("at")&&h["at"] is string,"跟进记录格式错误");}

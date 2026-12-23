@@ -141,3 +141,51 @@ test('增量冲突保留原数据并恢复保存状态',async()=>{
  await assert.rejects(ctx.persist([...db.orders,order('丙')]),/保存冲突/);
  assert.deepEqual(db,before);assert.equal(ctx.saveError,true);assert.equal(ctx.saving,false);assert.equal(ctx.lastSaveProblem,'保存冲突');
 });
+
+test('priority-ui 渲染已强制消除列表，并在消除或恢复状态变化时触发重绘',()=>{
+ const els={};
+ const getEl=sel=>els[sel]||(els[sel]={innerHTML:'',textContent:'',hidden:false});
+ const listeners={};
+ const eventTarget={addEventListener(name,fn){listeners[name]=fn;}};
+ let renders=0;
+ const items=[Object.assign(order('甲'),{createdAt:new Date(Date.now()-60*3600000).toISOString()})];
+ const ctx=vm.createContext({
+  Priority,W,P,SaveState:{timestamp:v=>v||'未记录'},
+  esc:v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
+  window:eventTarget,document:eventTarget,
+  activeOrders:()=>items,dataReady:true,view:'priority',
+  $:getEl,clearTimeout(){},setTimeout(){},
+  render(){renders++;ctx.refreshPriority();}
+ });
+ vm.runInContext(fs.readFileSync(require.resolve('../源码/priority-ui.js'),'utf8'),ctx);
+ ctx.refreshPriority();
+ assert.match(getEl('#priority-list').innerHTML,/data-priority-dismiss="甲"/);
+ assert.equal(getEl('#priority-dismissed-section').hidden,true);
+ // 强制消除后状态签名变化，切窗应重绘并显示已消除列表
+ items[0].priorityDismissed=true;
+ items[0].priorityDismissNote='暂缓核对';
+ items[0].priorityDismissedAt='2026-12-23T01:00:00Z';
+ items[0].priorityDismissedBy='测试用户（test）';
+ listeners.focus();
+ assert.equal(renders,1);
+ assert.equal(getEl('#nav-priority').textContent,0);
+ assert.equal(getEl('#priority-dismissed-section').hidden,false);
+ assert.equal(getEl('#priority-dismissed-count').textContent,'1 单');
+ assert.match(getEl('#priority-dismissed-list').innerHTML,/暂缓核对/);
+ assert.match(getEl('#priority-dismissed-list').innerHTML,/data-priority-restore="甲"/);
+ assert.match(getEl('#priority-dismissed-list').innerHTML,/缺机器料号 1\/1 个机型/);
+ // 原因变更也应触发重绘
+ items[0].priorityDismissNote='已线下确认';
+ listeners.focus();
+ assert.equal(renders,2);
+ assert.match(getEl('#priority-dismissed-list').innerHTML,/已线下确认/);
+ // 恢复提醒后回到优先待办
+ items[0].priorityDismissed=false;
+ items[0].priorityDismissNote='';
+ items[0].priorityDismissedAt='';
+ items[0].priorityDismissedBy='';
+ listeners.focus();
+ assert.equal(renders,3);
+ assert.equal(getEl('#nav-priority').textContent,1);
+ assert.equal(getEl('#priority-dismissed-section').hidden,true);
+});

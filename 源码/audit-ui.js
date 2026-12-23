@@ -14,6 +14,7 @@ $('#risk-ack').onchange=()=>$('#risk-confirm').disabled=!$('#risk-ack').checked;
 function auditValue(value,key){
  if(key==='cartonType')return W.CARTON_TYPES[value]||(value===null?'未记录':'待业务确认');
  if(key==='cartonSizeConfirmed')return value===true?'已核对':value===false?'待核对':'未记录';
+ if(key==='priorityDismissed')return value===true?'已强制消除':'未消除';
  if(value===null||value===undefined||value==='')return '未填写';if(typeof value==='boolean')return value?'已确认 / 已完成':'待办理';if(key==='priority')return value==='urgent'?'加急':'普通';if(key==='plate')return W.PLATE[value]||value;if(key.endsWith('.status'))return W.STATUS[value]||value;if(key==='machineSource'||key.endsWith('.source'))return value==='new'?'新建料号':'已有料号';if(typeof value==='object'){if(value.path)return (value.stage?E.STAGES[value.stage]+' · ':'')+value.path+(value.note?' · '+value.note:'');return JSON.stringify(value);}return String(value);
 }
 function accountLabel(entry){return entry.username?(entry.name||entry.username)+'（'+entry.username+'）':'旧版记录 · 未记录账户';}
