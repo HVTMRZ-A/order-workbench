@@ -99,3 +99,23 @@ test('归档订单和超长原因拦截',()=>{
  assert.throws(()=>Priority.dismissGroup(normal,'n1',true,'a'.repeat(501)),/500/);
  assert.throws(()=>Priority.dismissGroup(normal,'missing-id',true),/订单不存在/);
 });
+test('已消除待办支持多关键词检索和机器料号状态筛选',()=>{
+ const at=new Date(now).toISOString();
+ const base=[
+  order('a1',60,'',{contractNumber:'SO-ALPHA-01',alias:'ALPHA',customer:'远航能源',model:'GY3624',history:[]}),
+  order('a2',55,'M-2',{contractNumber:'SO-ALPHA-01',alias:'ALPHA',customer:'远航能源',model:'LF3000-A',history:[]}),
+  order('b1',70,'M-B',{contractNumber:'SO-BETA-02',alias:'BETA',customer:'青禾科技',model:'GS9000',history:[]})
+ ];
+ const s1=Priority.dismissGroup(base,'a1',true,'备品暂缓',at,'张三（zhang）').orders;
+ const s2=Priority.dismissGroup(s1,'b1',true,'已转线下处理',at,'李四（li）').orders;
+ const dismissed=Priority.dismissed(s2);
+ assert.equal(dismissed.length,2);
+ assert.equal(Priority.filterDismissed(dismissed,'alpha').length,1);
+ assert.equal(Priority.filterDismissed(dismissed,'lf3000-a 远航').length,1);
+ assert.equal(Priority.filterDismissed(dismissed,'备品 张三').length,1);
+ assert.equal(Priority.filterDismissed(dismissed,'gs9000 备品').length,0);
+ assert.equal(Priority.filterDismissed(dismissed,'','missing').map(x=>x.order.contractNumber)[0],'SO-ALPHA-01');
+ assert.equal(Priority.filterDismissed(dismissed,'','filled').map(x=>x.order.contractNumber)[0],'SO-BETA-02');
+ assert.equal(Priority.filterDismissed(dismissed,'so-beta','missing').length,0);
+ assert.equal(Priority.filterDismissed(dismissed,'so-beta','filled').length,1);
+});

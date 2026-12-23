@@ -11,8 +11,8 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using System.Reflection;
 
-[assembly:AssemblyVersion("1.23.0.0")]
-[assembly:AssemblyFileVersion("1.23.0.0")]
+[assembly:AssemblyVersion("1.24.0.0")]
+[assembly:AssemblyFileVersion("1.24.0.0")]
 
 internal sealed class ReleaseInfo {
  public string Version,Notes,Url,DownloadUrl,FallbackUrl,Sha256; public long Size;
@@ -23,7 +23,7 @@ internal sealed class UpdatePlan {
  public List<UpdateFile> Files=new List<UpdateFile>();
 }
 internal static class UpdateCore {
- internal const string VersionText="1.23.0",Repository="HVTMRZ-A/order-workbench";
+ internal const string VersionText="1.24.0",Repository="HVTMRZ-A/order-workbench";
  internal const string UpdateHost="order-workbench-updates.nuoyanzhang99.workers.dev";
  internal const string HostedRoot="https://"+UpdateHost+"/";
  internal static readonly Version CurrentVersion=new Version(VersionText);

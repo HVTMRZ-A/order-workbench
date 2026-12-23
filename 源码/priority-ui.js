@@ -16,8 +16,8 @@ function checkPriority() {
 function priorityDismissedTableHTML(dismissedItems) {
  return `<table class="order-table priority-table priority-dismissed-table">
   <thead><tr><th>订单 / 客户</th><th>消除信息</th><th>当前机器料号</th><th></th></tr></thead>
-  <tbody>${dismissedItems.map(({ order, dismissedAt, dismissedBy, dismissNote, missingCount, totalCount }) => `<tr>
-   <td><b class="order-no">${esc(P.alias(order))}</b><div class="order-customer">${esc(P.contract(order))}</div><div class="order-customer">${esc(order.customer)}</div></td>
+  <tbody>${dismissedItems.map(({ order, models, dismissedAt, dismissedBy, dismissNote, missingCount, totalCount }) => `<tr>
+   <td><b class="order-no">${esc(P.alias(order))}</b><div class="order-customer">${esc(P.contract(order))}</div><div class="order-customer">${esc(order.customer)}</div>${models?.length ? `<div class="priority-dismissed-models">${esc(models.slice(0, 3).join('、'))}${models.length > 3 ? ` 等 ${models.length} 个机型` : ''}</div>` : ''}</td>
    <td><div class="priority-dismiss-meta">${esc(dismissedAt ? SaveState.timestamp(dismissedAt) : '未记录时间')}${dismissedBy ? ' · ' + esc(dismissedBy) : ''}</div><div class="priority-dismiss-reason">${dismissNote ? esc(dismissNote) : '<span class="muted">未填写原因</span>'}</div></td>
    <td><span class="tag ${missingCount ? 'amber' : 'green'}">${missingCount ? `缺机器料号 ${missingCount}/${totalCount} 个机型` : '机器料号已补齐'}</span></td>
    <td><div class="priority-row-actions"><button class="secondary small" data-priority-restore="${esc(order.id)}">恢复提醒</button><button class="text-btn" data-audit-order="${esc(order.id)}">修改记录</button></div></td>
@@ -34,9 +34,13 @@ function refreshPriority() {
  $('#date-label').textContent = new Date(now).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
  $('#nav-priority').textContent = overdue.length;
  $('#priority-panel').hidden = view !== 'priority';
- if (view === 'priority') {
+ const dismissedPanel = $('#priority-dismissed-panel');
+ if (dismissedPanel) dismissedPanel.hidden = view !== 'priority-dismissed';
+ if (view === 'priority' || view === 'priority-dismissed') {
   $('.orders-panel').hidden = true;
   $('.heading-import').hidden = true;
+ }
+ if (view === 'priority') {
   $('#priority-count').textContent = overdue.length + ' 单';
   $('#priority-list').innerHTML = overdue.length ? `<table class="order-table priority-table">
    <thead><tr><th>订单 / 客户</th><th>加入工作台</th><th>料号确认截止</th><th>待办</th><th></th></tr></thead>
@@ -47,16 +51,22 @@ function refreshPriority() {
     <td><span class="tag amber">缺机器料号 ${missingCount}/${totalCount} 个机型${riskAcceptedCount ? '（含风险交接待补）' : ''}</span></td>
     <td><div class="priority-row-actions"><button class="secondary small" data-batch-order="${esc(order.id)}">整单确认</button><button class="danger small" data-priority-dismiss="${esc(order.id)}">强制消除</button></div></td>
    </tr>`).join('')}</tbody></table>` : '<div class="empty"><div class="empty-symbol">✓</div><h3>暂无超时未建好机器料号的订单</h3><p>从整单首次加入起满 48 小时，仍缺机器料号的订单会自动列在这里。</p></div>';
-  const dismissedSection = $('#priority-dismissed-section');
-  if (dismissedSection) {
-   dismissedSection.hidden = !dismissedItems.length;
-   if (dismissedItems.length) {
-    $('#priority-dismissed-count').textContent = dismissedItems.length + ' 单';
-    $('#priority-dismissed-list').innerHTML = priorityDismissedTableHTML(dismissedItems);
-   } else {
-    $('#priority-dismissed-list').innerHTML = '';
-   }
-  }
+ }
+ if (view === 'priority-dismissed' && dismissedPanel) {
+  const query = $('#priority-dismissed-search')?.value || '';
+  const status = $('#priority-dismissed-filter')?.value || '';
+  const filtering = !!(query.trim() || status);
+  const filtered = typeof Priority.filterDismissed === 'function'
+   ? Priority.filterDismissed(dismissedItems, query, status)
+   : dismissedItems;
+  $('#priority-dismissed-count').textContent = filtering
+   ? `匹配 ${filtered.length} / ${dismissedItems.length} 单`
+   : `${dismissedItems.length} 单`;
+  $('#priority-dismissed-list').innerHTML = filtered.length
+   ? priorityDismissedTableHTML(filtered)
+   : dismissedItems.length
+    ? '<div class="empty"><div class="empty-symbol">⌕</div><h3>没有匹配的已消除记录</h3><p>试试调整关键词或切换机器料号状态筛选。</p><div class="empty-actions"><button type="button" class="secondary" data-priority-dismissed-reset>清除检索条件</button></div></div>'
+    : '<div class="empty"><div class="empty-symbol">⊘</div><h3>暂无已消除的优先待办</h3><p>在“优先待办”点击“强制消除”后的订单会收纳在这里，方便随时检索与恢复提醒。</p></div>';
  }
  clearTimeout(priorityTimer);
  const deadlines = pending.map(item => item.deadline).filter(deadline => deadline > now);
@@ -125,7 +135,7 @@ async function submitPriorityDismiss(e) {
   priorityDismissOrderId = '';
   $('#priority-dismiss-dialog').close();
   render();
-  toast(`${demo ? '示例已更新' : '已保存'}：${preview.alias} 已强制消除优先待办，可在下方随时恢复提醒`);
+  toast(`${demo ? '示例已更新' : '已保存'}：${preview.alias} 已从优先待办消除，记录已收纳至“已消除待办”目录`);
  } catch (err) {
   $('#priority-dismiss-error').textContent = errMsg(err);
   confirmBtn.disabled = !$('#priority-dismiss-ack').checked;
@@ -156,9 +166,19 @@ document.addEventListener('click', e => {
  if (dismissBtn) { openPriorityDismiss(dismissBtn.dataset.priorityDismiss); return; }
  const restoreBtn = e.target.closest?.('[data-priority-restore]');
  if (restoreBtn) { void restorePriorityGroup(restoreBtn.dataset.priorityRestore); return; }
+ if (e.target.closest?.('[data-priority-dismissed-reset]')) {
+  if ($('#priority-dismissed-search')) $('#priority-dismissed-search').value = '';
+  if ($('#priority-dismissed-filter')) $('#priority-dismissed-filter').value = '';
+  refreshPriority();
+  return;
+ }
  if (e.target.closest?.('#priority-dismiss-close,#priority-dismiss-cancel')) closePriorityDismiss();
 });
+document.addEventListener('input', e => {
+ if (e.target?.id === 'priority-dismissed-search') refreshPriority();
+});
 document.addEventListener('change', e => {
+ if (e.target?.id === 'priority-dismissed-filter') { refreshPriority(); return; }
  if (e.target?.id === 'priority-dismiss-ack') {
   const confirmBtn = $('#priority-dismiss-confirm');
   if (confirmBtn) confirmBtn.disabled = !e.target.checked || saving;

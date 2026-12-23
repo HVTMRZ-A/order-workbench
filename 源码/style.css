@@ -38,15 +38,11 @@
 
 .priority-table td{padding:20px 24px}.priority-panel h2 span{font-size:12px;font-weight:400;color:var(--muted);margin-left:12px}.priority-panel{overflow-x:auto}.priority-table{min-width:650px}
 .priority-row-actions{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
-.priority-dismissed-section{border-top:1px solid var(--line);margin-top:8px}
-.priority-dismissed-heading{padding:18px 23px 12px}
-.priority-dismissed-heading h3{font-size:14px;display:flex;align-items:center;gap:8px;color:var(--muted)}
-.priority-dismissed-heading h3 span{font-size:11px;font-weight:400;color:var(--muted);background:var(--bg-f0f4f5,#f0f4f5);padding:0 7px;border-radius:5px}
-.priority-dismissed-heading p{font-size:11px;color:var(--muted);margin-top:4px}
+.priority-dismissed-models{font-size:10px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
 .priority-dismiss-meta{font-size:11px;color:var(--muted)}
 .priority-dismiss-reason{font-size:12px;margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}
 #priority-dismiss-dialog{width:min(620px,94vw)}
-@media(max-width:650px){.priority-row-actions{justify-content:flex-start}.priority-dismissed-heading{padding:14px 16px 10px}}
+@media(max-width:650px){.priority-row-actions{justify-content:flex-start}}
 
 #account-edit{width:min(500px,94vw)}
 #account-edit .field[hidden]{display:none}

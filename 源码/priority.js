@@ -50,14 +50,48 @@
    const dismissedAt = primary.priorityDismissedAt || marked.find(o => o.priorityDismissedAt)?.priorityDismissedAt || '';
    const dismissedBy = primary.priorityDismissedBy || marked.find(o => o.priorityDismissedBy)?.priorityDismissedBy || '';
    const dismissNote = primary.priorityDismissNote || marked.find(o => o.priorityDismissNote)?.priorityDismissNote || '';
+   const models = [...new Set(group.map(o => o.model).filter(Boolean))];
+   const searchText = [
+    P.alias(group[0]),
+    P.contract(group[0]),
+    group[0].customer,
+    group[0].customerCode,
+    ...group.flatMap(o => [o.number, o.model, o.customerModel, o.machineCode, o.sales]),
+    dismissedBy,
+    dismissNote,
+    dismissedAt
+   ].filter(Boolean).join(' ').toLowerCase();
    return [{
     order: group[0],
     ...groupTiming(group),
+    models,
+    searchText,
     dismissedAt,
     dismissedBy,
     dismissNote
    }];
   }).sort((a, b) => String(b.dismissedAt || '').localeCompare(String(a.dismissedAt || '')) || ((b.joinedAt || 0) - (a.joinedAt || 0)));
+ }
+
+ function filterDismissed(items, query = '', status = '') {
+  const tokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return items.filter(item => {
+   if (status === 'missing' && !item.missingCount) return false;
+   if (status === 'filled' && item.missingCount > 0) return false;
+   if (!tokens.length) return true;
+   const haystack = item.searchText !== undefined
+    ? String(item.searchText).toLowerCase()
+    : [
+     P.alias(item.order),
+     P.contract(item.order),
+     item.order?.customer,
+     ...(item.models || [item.order?.model]),
+     item.dismissedBy,
+     item.dismissNote,
+     item.dismissedAt
+    ].filter(Boolean).join(' ').toLowerCase();
+   return tokens.every(token => haystack.includes(token));
+  });
  }
 
  function dismissGroup(orders, id, shouldDismiss, note = '', at = new Date().toISOString(), actor = '') {
@@ -114,7 +148,7 @@
   return { orders: result, changedCount, total: group.length, contract: key, alias: P.alias(anchor) };
  }
 
- const api = { LIMIT_MS, pending, overdue, dismissed, dismissGroup };
+ const api = { LIMIT_MS, pending, overdue, dismissed, filterDismissed, dismissGroup };
  if (typeof module === 'object' && module.exports) module.exports = api;
  else root.Priority = api;
 })(typeof globalThis === 'undefined' ? this : globalThis);

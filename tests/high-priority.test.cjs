@@ -142,13 +142,17 @@ test('增量冲突保留原数据并恢复保存状态',async()=>{
  assert.deepEqual(db,before);assert.equal(ctx.saveError,true);assert.equal(ctx.saving,false);assert.equal(ctx.lastSaveProblem,'保存冲突');
 });
 
-test('priority-ui 渲染已强制消除列表，并在消除或恢复状态变化时触发重绘',()=>{
+test('priority-ui 消除后从优先待办消失，并收纳到已消除待办目录支持检索与筛选',()=>{
  const els={};
- const getEl=sel=>els[sel]||(els[sel]={innerHTML:'',textContent:'',hidden:false});
+ const getEl=sel=>els[sel]||(els[sel]={innerHTML:'',textContent:'',value:'',hidden:false});
  const listeners={};
- const eventTarget={addEventListener(name,fn){listeners[name]=fn;}};
+ const eventTarget={addEventListener(name,fn){(listeners[name]||(listeners[name]=[])).push(fn);}};
+ const fire=(name,event={})=>{for(const fn of listeners[name]||[])fn(event);};
  let renders=0;
- const items=[Object.assign(order('甲'),{createdAt:new Date(Date.now()-60*3600000).toISOString()})];
+ const items=[
+  Object.assign(order('甲','GY3624'),{customer:'远航能源',contractNumber:'SO-A',alias:'A',createdAt:new Date(Date.now()-60*3600000).toISOString()}),
+  Object.assign(order('乙','LF3000'),{customer:'青禾科技',contractNumber:'SO-B',alias:'B',machineCode:'M-B',createdAt:new Date(Date.now()-70*3600000).toISOString()})
+ ];
  const ctx=vm.createContext({
   Priority,W,P,SaveState:{timestamp:v=>v||'未记录'},
   esc:v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
@@ -160,32 +164,57 @@ test('priority-ui 渲染已强制消除列表，并在消除或恢复状态变�
  vm.runInContext(fs.readFileSync(require.resolve('../源码/priority-ui.js'),'utf8'),ctx);
  ctx.refreshPriority();
  assert.match(getEl('#priority-list').innerHTML,/data-priority-dismiss="甲"/);
- assert.equal(getEl('#priority-dismissed-section').hidden,true);
- // 强制消除后状态签名变化，切窗应重绘并显示已消除列表
+ assert.equal(getEl('#priority-panel').hidden,false);
+ assert.equal(getEl('#priority-dismissed-panel').hidden,true);
+ // 强制消除后，“优先待办”彻底消失，且不会在优先待办页面下方显示
  items[0].priorityDismissed=true;
  items[0].priorityDismissNote='暂缓核对';
  items[0].priorityDismissedAt='2026-12-23T01:00:00Z';
  items[0].priorityDismissedBy='测试用户（test）';
- listeners.focus();
+ items[1].priorityDismissed=true;
+ items[1].priorityDismissNote='已补料号备查';
+ items[1].priorityDismissedAt='2026-12-23T02:00:00Z';
+ items[1].priorityDismissedBy='王五（wang）';
+ fire('focus');
  assert.equal(renders,1);
  assert.equal(getEl('#nav-priority').textContent,0);
- assert.equal(getEl('#priority-dismissed-section').hidden,false);
- assert.equal(getEl('#priority-dismissed-count').textContent,'1 单');
+ assert.match(getEl('#priority-list').innerHTML,/暂无超时未建好机器料号的订单/);
+ assert.equal(getEl('#priority-list').innerHTML.includes('暂缓核对'),false);
+ assert.equal(getEl('#priority-dismissed-panel').hidden,true);
+ // 切换到独立的“已消除待办”目录
+ ctx.view='priority-dismissed';
+ ctx.refreshPriority();
+ assert.equal(getEl('#priority-panel').hidden,true);
+ assert.equal(getEl('#priority-dismissed-panel').hidden,false);
+ assert.equal(getEl('#priority-dismissed-count').textContent,'2 单');
  assert.match(getEl('#priority-dismissed-list').innerHTML,/暂缓核对/);
+ assert.match(getEl('#priority-dismissed-list').innerHTML,/已补料号备查/);
  assert.match(getEl('#priority-dismissed-list').innerHTML,/data-priority-restore="甲"/);
- assert.match(getEl('#priority-dismissed-list').innerHTML,/缺机器料号 1\/1 个机型/);
- // 原因变更也应触发重绘
- items[0].priorityDismissNote='已线下确认';
- listeners.focus();
- assert.equal(renders,2);
- assert.match(getEl('#priority-dismissed-list').innerHTML,/已线下确认/);
+ // 关键词检索
+ getEl('#priority-dismissed-search').value='暂缓 远航';
+ fire('input',{target:{id:'priority-dismissed-search'}});
+ assert.equal(getEl('#priority-dismissed-count').textContent,'匹配 1 / 2 单');
+ assert.match(getEl('#priority-dismissed-list').innerHTML,/暂缓核对/);
+ assert.equal(getEl('#priority-dismissed-list').innerHTML.includes('已补料号备查'),false);
+ // 无匹配结果提示
+ getEl('#priority-dismissed-search').value='不存在的关键词';
+ fire('input',{target:{id:'priority-dismissed-search'}});
+ assert.equal(getEl('#priority-dismissed-count').textContent,'匹配 0 / 2 单');
+ assert.match(getEl('#priority-dismissed-list').innerHTML,/没有匹配的已消除记录/);
+ // 清除检索条件并按状态筛选
+ fire('click',{target:{closest:sel=>sel==='[data-priority-dismissed-reset]'?{}:null}});
+ getEl('#priority-dismissed-filter').value='filled';
+ fire('change',{target:{id:'priority-dismissed-filter'}});
+ assert.equal(getEl('#priority-dismissed-count').textContent,'匹配 1 / 2 单');
+ assert.match(getEl('#priority-dismissed-list').innerHTML,/机器料号已补齐/);
  // 恢复提醒后回到优先待办
  items[0].priorityDismissed=false;
  items[0].priorityDismissNote='';
  items[0].priorityDismissedAt='';
  items[0].priorityDismissedBy='';
- listeners.focus();
- assert.equal(renders,3);
+ getEl('#priority-dismissed-filter').value='';
+ fire('focus');
+ assert.equal(renders,2);
  assert.equal(getEl('#nav-priority').textContent,1);
- assert.equal(getEl('#priority-dismissed-section').hidden,true);
+ assert.equal(getEl('#priority-dismissed-count').textContent,'1 单');
 });
